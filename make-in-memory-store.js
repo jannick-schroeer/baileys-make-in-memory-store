@@ -310,13 +310,74 @@ const makeInMemoryStore = (config) => {
       }
     })
   }
-  const toJSON = () => ({
-    chats,
-    contacts,
-    messages,
-    labels,
-    labelAssociations,
-  })
+  const toJSON = () => {
+    // convert chats (KeyedDB) to an array if possible
+    const chatsJSON = typeof chats === 'object' && typeof chats.all === 'function' ? chats.all() : chats.array ? chats.array : chats
+
+    // convert labelAssociations (KeyedDB) to array if possible
+    const labelAssociationsJSON =
+      typeof labelAssociations === 'object' && typeof labelAssociations.all === 'function'
+        ? labelAssociations.all()
+        : labelAssociations.array
+        ? labelAssociations.array
+        : labelAssociations
+
+    // convert messages dictionaries -> plain arrays of plain objects
+    const messagesJSON = {}
+    for (const jid of Object.keys(messages)) {
+      const list = messages[jid]
+      // if the list has a toJSON() method (makeOrderedDictionary), use it to get the array
+      const arr = list && typeof list.toJSON === 'function' ? list.toJSON() : list && list.array ? list.array : []
+      messagesJSON[jid] = arr.map((msg) => {
+        try {
+          // convert protobuf message to a plain object with longs/enums/bytes as strings
+          return WAProto_1.proto.WebMessageInfo.toObject(msg, { longs: String, enums: String, bytes: String })
+        } catch (e) {
+          // fallback: if msg is already plain, return as-is
+          return msg
+        }
+      })
+    }
+
+    // labels is an ObjectRepository with toJSON() returning an array
+    const labelsJSON = labels && typeof labels.toJSON === 'function' ? labels.toJSON() : labels
+
+    const result = {
+      chats: chatsJSON,
+      contacts,
+      messages: messagesJSON,
+      labels: labelsJSON,
+      labelAssociations: labelAssociationsJSON,
+    }
+
+    // Deep-clone into plain JS objects to avoid any prototype toJSON methods (e.g. protobuf messages)
+    const isLongLike = (v) =>
+      v && typeof v === 'object' && typeof v.low === 'number' && typeof v.high === 'number' && typeof v.toString === 'function'
+
+    const clone = (v, seen = new WeakMap()) => {
+      if (v === null || v === undefined) return v
+      const t = typeof v
+      if (t === 'string' || t === 'number' || t === 'boolean') return v
+      if (Array.isArray(v)) return v.map((i) => clone(i, seen))
+      // handle Buffer / Uint8Array -> base64
+      if (typeof Buffer !== 'undefined' && Buffer.isBuffer(v)) return v.toString('base64')
+      if (v instanceof Uint8Array) return Buffer.from(v).toString('base64')
+      if (isLongLike(v)) return v.toString()
+      if (t === 'object') {
+        if (seen.has(v)) return seen.get(v) // handle potential cycles gracefully
+        const out = {}
+        seen.set(v, out)
+        for (const k of Object.keys(v)) {
+          out[k] = clone(v[k], seen)
+        }
+        return out
+      }
+      // fallback to string
+      return String(v)
+    }
+
+    return clone(result)
+  }
   const fromJSON = (json) => {
     chats.upsert(...json.chats)
     labelAssociations.upsert(...(json.labelAssociations || []))
@@ -440,7 +501,7 @@ const makeInMemoryStore = (config) => {
     writeToFile: (path) => {
       // require fs here so that in case "fs" is not available -- the app does not crash
       const { writeFileSync } = require('fs')
-      writeFileSync(path, JSON.stringify(toJSON()))
+      writeFileSync(path, JSON.stringify(toJSON(), null))
     },
     readFromFile: (path) => {
       // require fs here so that in case "fs" is not available -- the app does not crash
