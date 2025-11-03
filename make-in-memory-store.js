@@ -310,13 +310,46 @@ const makeInMemoryStore = (config) => {
       }
     })
   }
-  const toJSON = () => ({
-    chats,
-    contacts,
-    messages,
-    labels,
-    labelAssociations,
-  })
+  const toJSON = () => {
+    // convert chats (KeyedDB) to an array if possible
+    const chatsJSON = typeof chats === 'object' && typeof chats.all === 'function' ? chats.all() : chats.array ? chats.array : chats
+
+    // convert labelAssociations (KeyedDB) to array if possible
+    const labelAssociationsJSON =
+      typeof labelAssociations === 'object' && typeof labelAssociations.all === 'function'
+        ? labelAssociations.all()
+        : labelAssociations.array
+        ? labelAssociations.array
+        : labelAssociations
+
+    // convert messages dictionaries -> plain arrays of plain objects
+    const messagesJSON = {}
+    for (const jid of Object.keys(messages)) {
+      const list = messages[jid]
+      // if the list has a toJSON() method (makeOrderedDictionary), use it to get the array
+      const arr = list && typeof list.toJSON === 'function' ? list.toJSON() : list && list.array ? list.array : []
+      messagesJSON[jid] = arr.map((msg) => {
+        try {
+          // convert protobuf message to a plain object with longs/enums/bytes as strings
+          return WAProto_1.proto.WebMessageInfo.toObject(msg, { longs: String, enums: String, bytes: String })
+        } catch (e) {
+          // fallback: if msg is already plain, return as-is
+          return msg
+        }
+      })
+    }
+
+    // labels is an ObjectRepository with toJSON() returning an array
+    const labelsJSON = labels && typeof labels.toJSON === 'function' ? labels.toJSON() : labels
+
+    return {
+      chats: chatsJSON,
+      contacts,
+      messages: messagesJSON,
+      labels: labelsJSON,
+      labelAssociations: labelAssociationsJSON,
+    }
+  }
   const fromJSON = (json) => {
     chats.upsert(...json.chats)
     labelAssociations.upsert(...(json.labelAssociations || []))
@@ -440,7 +473,7 @@ const makeInMemoryStore = (config) => {
     writeToFile: (path) => {
       // require fs here so that in case "fs" is not available -- the app does not crash
       const { writeFileSync } = require('fs')
-      writeFileSync(path, JSON.stringify(toJSON()))
+      writeFileSync(path, JSON.stringify(toJSON(), null))
     },
     readFromFile: (path) => {
       // require fs here so that in case "fs" is not available -- the app does not crash
