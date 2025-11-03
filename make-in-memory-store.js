@@ -342,13 +342,41 @@ const makeInMemoryStore = (config) => {
     // labels is an ObjectRepository with toJSON() returning an array
     const labelsJSON = labels && typeof labels.toJSON === 'function' ? labels.toJSON() : labels
 
-    return {
+    const result = {
       chats: chatsJSON,
       contacts,
       messages: messagesJSON,
       labels: labelsJSON,
       labelAssociations: labelAssociationsJSON,
     }
+
+    // Deep-clone into plain JS objects to avoid any prototype toJSON methods (e.g. protobuf messages)
+    const isLongLike = (v) =>
+      v && typeof v === 'object' && typeof v.low === 'number' && typeof v.high === 'number' && typeof v.toString === 'function'
+
+    const clone = (v, seen = new WeakMap()) => {
+      if (v === null || v === undefined) return v
+      const t = typeof v
+      if (t === 'string' || t === 'number' || t === 'boolean') return v
+      if (Array.isArray(v)) return v.map((i) => clone(i, seen))
+      // handle Buffer / Uint8Array -> base64
+      if (typeof Buffer !== 'undefined' && Buffer.isBuffer(v)) return v.toString('base64')
+      if (v instanceof Uint8Array) return Buffer.from(v).toString('base64')
+      if (isLongLike(v)) return v.toString()
+      if (t === 'object') {
+        if (seen.has(v)) return seen.get(v) // handle potential cycles gracefully
+        const out = {}
+        seen.set(v, out)
+        for (const k of Object.keys(v)) {
+          out[k] = clone(v[k], seen)
+        }
+        return out
+      }
+      // fallback to string
+      return String(v)
+    }
+
+    return clone(result)
   }
   const fromJSON = (json) => {
     chats.upsert(...json.chats)
